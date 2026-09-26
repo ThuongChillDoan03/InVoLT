@@ -1,9 +1,9 @@
 from torch.optim import lr_scheduler
 
-from data_provider.data_factory import data_provider
-from exp.exp_basic import Exp_Basic
-from utils.tools import EarlyStopping, adjust_learning_rate, visual, save_to_csv, visual_weights
-from utils.metrics import metric
+from InVoLT.data_provider.data_factory import data_provider
+from InVoLT.exp.exp_basic import Exp_Basic
+from InVoLT.utils.tools import EarlyStopping, adjust_learning_rate, visual, save_to_csv, visual_weights
+from InVoLT.utils.metrics import metric
 import torch
 import torch.nn as nn
 from torch import optim
@@ -36,8 +36,14 @@ class Exp_Long_Term_Forecast(Exp_Basic):
     def _select_criterion(self):
         if self.args.data == 'PEMS':
             criterion = nn.L1Loss()
-        else:
+        elif self.args.loss == "MAE":
+            criterion = nn.L1Loss()
+        elif self.args.loss == "MSE":
             criterion = nn.MSELoss()
+        elif self.args.loss == "SmoothL1":
+            criterion = nn.SmoothL1Loss()
+        elif self.args.loss == "Huber":
+            criterion = nn.HuberLoss(delta=self.args.huber_delta)
         return criterion
 
     def vali(self, vali_data, vali_loader, criterion):
@@ -118,6 +124,10 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                                             epochs=self.args.train_epochs,
                                             max_lr=self.args.learning_rate)
 
+        total_training_time = 0.0
+        total_training_iterations = 0
+        peak_gpu_memory = 0.0
+
         if self.args.use_amp:
             scaler = torch.cuda.amp.GradScaler()
 
@@ -125,8 +135,13 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             iter_count = 0
             train_loss = []
 
+            # self.model.train()
+            # epoch_time = time.time()
+
             self.model.train()
-            epoch_time = time.time()
+            torch.cuda.reset_peak_memory_stats(self.device)
+            torch.cuda.synchronize(self.device)
+            epoch_time = time.perf_counter()
 
             for i, (batch_x, batch_y, batch_x_mark, batch_y_mark) in enumerate(train_loader):
                 iter_count += 1
@@ -192,7 +207,15 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                     adjust_learning_rate(model_optim, scheduler, epoch + 1, self.args, printout=False)
                     scheduler.step()
 
-            print("Epoch: {} cost time: {}".format(epoch + 1, time.time() - epoch_time))
+            # print("Epoch: {} cost time: {}".format(epoch + 1, time.time() - epoch_time))
+            torch.cuda.synchronize(self.device)
+            total_training_time += time.perf_counter() - epoch_time
+            total_training_iterations += train_steps
+            peak_gpu_memory = max(
+                peak_gpu_memory,
+                torch.cuda.max_memory_allocated(self.device) / 1024 ** 3
+            )
+            best_model_path = path + '/' + 'checkpoint.pth'
             train_loss = np.average(train_loss)
             vali_loss = self.vali(vali_data, vali_loader, criterion)
             test_loss = self.vali(test_data, test_loader, criterion)
@@ -208,6 +231,10 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                 adjust_learning_rate(model_optim, scheduler, epoch + 1, self.args, printout=True)
             else:
                 print('Updating learning rate to {}'.format(scheduler.get_last_lr()[0]))
+
+        training_time = total_training_time * 1000 / total_training_iterations
+        print(f"Training time: {training_time:.4f} ms/iter")
+        print(f"Peak GPU memory: {peak_gpu_memory:.4f} GB")
 
         best_model_path = path + '/' + 'checkpoint.pth'
         self.model.load_state_dict(torch.load(best_model_path))
@@ -279,11 +306,15 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                     pd = np.concatenate((input[0, :, -1], pred[0, :, -1]), axis=0)
                     visual(gt, pd, os.path.join(folder_path, str(i) + '.pdf'))
 
-        preds = np.array(preds)
-        trues = np.array(trues)
-        print('test shape:', preds.shape, trues.shape)
-        preds = preds.reshape(-1, preds.shape[-2], preds.shape[-1])
-        trues = trues.reshape(-1, trues.shape[-2], trues.shape[-1])
+        # preds = np.array(preds)
+        # trues = np.array(trues)
+        # print('test shape:', preds.shape, trues.shape)
+        # preds = preds.reshape(-1, preds.shape[-2], preds.shape[-1])
+        # trues = trues.reshape(-1, trues.shape[-2], trues.shape[-1])
+        # print('test shape:', preds.shape, trues.shape)
+
+        preds = np.concatenate(preds, axis=0)
+        trues = np.concatenate(trues, axis=0)
         print('test shape:', preds.shape, trues.shape)
 
         if self.args.data == 'PEMS':

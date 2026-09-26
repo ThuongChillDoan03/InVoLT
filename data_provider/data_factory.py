@@ -1,5 +1,5 @@
-from data_provider.data_loader import Dataset_ETT_hour, Dataset_ETT_minute, Dataset_Custom
-from data_provider.uea import collate_fn
+from .data_loader import Dataset_ETT_hour, Dataset_ETT_minute, Dataset_Custom
+from .uea import collate_fn
 from torch.utils.data import DataLoader
 
 data_dict = {
@@ -17,7 +17,7 @@ def data_provider(args, flag):
 
     if flag == 'test':
         shuffle_flag = False
-        drop_last = True
+        drop_last = False
         if args.task_name == 'anomaly_detection' or args.task_name == 'classification':
             batch_size = args.batch_size
         else:
